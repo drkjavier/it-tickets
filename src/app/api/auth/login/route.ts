@@ -53,6 +53,7 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
+    console.error("Login error:", error);
     return NextResponse.json<ApiResponse>(
       { success: false, error: "Error interno del servidor" },
       { status: 500 }
