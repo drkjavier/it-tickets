@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
-import type { TicketWithRelations, TicketStatus, Priority } from "@/types";
+import type { TicketSummary, TicketStatus, Priority } from "@/types";
 
 const STATUS_VARIANTS: Record<TicketStatus, "default" | "success" | "warning" | "danger" | "info"> = {
   CREATED: "info",
@@ -36,7 +36,7 @@ const PRIORITY_VARIANTS: Record<Priority, "default" | "success" | "warning" | "d
 };
 
 interface TicketListProps {
-  tickets: TicketWithRelations[];
+  tickets: TicketSummary[];
   showAssignment?: boolean;
 }
 

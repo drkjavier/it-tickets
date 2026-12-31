@@ -5,7 +5,29 @@ import { unauthorizedResponse } from "@/lib/auth/middleware";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { sendTicketCreatedEmail } from "@/lib/email";
 import { scheduleStatusChangeNotification } from "@/lib/inngest/scheduler";
-import type { ApiResponse } from "@/types";
+import type { Prisma } from "@/generated/prisma/client";
+import type { ApiResponse, PaginatedResponse, TicketSummary } from "@/types";
+
+const SUMMARY_PAGE_SIZE = 25;
+
+/** Campos mínimos que alimentan la tarjeta de "Mis Tickets". */
+const SUMMARY_SELECT = {
+  id: true,
+  code: true,
+  title: true,
+  priority: true,
+  status: true,
+  createdAt: true,
+  project: {
+    select: { id: true, name: true, abbreviation: true },
+  },
+  _count: {
+    select: { comments: true },
+  },
+} as const;
+
+/** Payload real que produce `SUMMARY_SELECT`; se compara con `TicketSummary`. */
+type SummaryTicket = Prisma.TicketGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
 export async function GET(request: NextRequest) {
   try {
@@ -19,6 +41,7 @@ export async function GET(request: NextRequest) {
     const filter = searchParams.get("filter");
     const status = searchParams.get("status");
     const unassigned = searchParams.get("unassigned");
+    const summary = searchParams.get("summary");
 
     const whereClause: Record<string, unknown> = {};
 
@@ -38,6 +61,41 @@ export async function GET(request: NextRequest) {
 
     if (unassigned === "true") {
       whereClause.assignedToId = null;
+    }
+
+    // Modo resumen paginado (25 por página): "Mis Tickets" usa la página 1
+    // por defecto; el resto de consumidores del listado conserva el
+    // comportamiento anterior (sin `summary`).
+    if (summary === "true") {
+      const requestedPage = Number(searchParams.get("page") ?? "1");
+      const page =
+        Number.isFinite(requestedPage) && requestedPage >= 1
+          ? Math.floor(requestedPage)
+          : 1;
+
+      const [tickets, total] = await Promise.all([
+        prisma.ticket.findMany({
+          where: whereClause,
+          orderBy: { createdAt: "desc" },
+          skip: (page - 1) * SUMMARY_PAGE_SIZE,
+          take: SUMMARY_PAGE_SIZE,
+          select: SUMMARY_SELECT,
+        }),
+        prisma.ticket.count({ where: whereClause }),
+      ]);
+
+      // Sin casts: si `SUMMARY_SELECT` deja de cubrir `TicketSummary`, el
+      // asignamiento `SummaryTicket[] -> TicketSummary[]` falla en `tsc`.
+      const data: SummaryTicket[] = tickets;
+
+      return NextResponse.json<PaginatedResponse<TicketSummary>>({
+        success: true,
+        data,
+        total,
+        page,
+        pageSize: SUMMARY_PAGE_SIZE,
+        totalPages: Math.ceil(total / SUMMARY_PAGE_SIZE),
+      });
     }
 
     const tickets = await prisma.ticket.findMany({

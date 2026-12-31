@@ -57,6 +57,29 @@ export interface TicketWithRelations {
   };
 }
 
+/** Resumen de ticket que alimenta las tarjetas de listado. */
+export interface TicketSummary {
+  id: string;
+  code: string;
+  title: string;
+  priority: Priority;
+  status: TicketStatus;
+  createdAt: Date;
+  project: {
+    id: string;
+    name: string;
+    abbreviation: string;
+  };
+  assignedTo?: {
+    id: string;
+    name: string;
+    email: string;
+  } | null;
+  _count?: {
+    comments: number;
+  };
+}
+
 export interface TicketResolution {
   id: string;
   ticketId: string;

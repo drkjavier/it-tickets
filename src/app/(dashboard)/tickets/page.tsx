@@ -4,20 +4,26 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Button, PageLoader } from "@/components/ui";
 import { TicketList } from "@/components/dashboard/TicketList";
-import type { ApiResponse, TicketWithRelations } from "@/types";
+import type { PaginatedResponse, TicketSummary } from "@/types";
 
 export default function TicketsPage() {
-  const [tickets, setTickets] = useState<TicketWithRelations[]>([]);
+  const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/tickets?filter=my-tickets")
-      .then((res) => res.json())
-      .then((data: ApiResponse<TicketWithRelations[]>) => {
-        if (data.success && data.data) {
+    // Primera página en modo resumen: sin descripción y con 25 tickets.
+    fetch("/api/tickets?filter=my-tickets&summary=true")
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: PaginatedResponse<TicketSummary>) => {
+        if (data.success && Array.isArray(data.data)) {
           setTickets(data.data);
         }
       })
+      .catch(() => setLoadError("No se pudieron cargar tus tickets."))
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -43,6 +49,10 @@ export default function TicketsPage() {
 
       {isLoading ? (
         <PageLoader />
+      ) : loadError ? (
+        <p className="text-sm text-destructive" role="alert">
+          {loadError}
+        </p>
       ) : (
         <TicketList tickets={tickets} />
       )}
