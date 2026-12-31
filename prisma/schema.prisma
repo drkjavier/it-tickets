@@ -103,6 +103,7 @@ model Ticket {
   taggedUsers     TicketTag[]
   resolutions     TicketResolution[]
 
+  @@index([createdById, status])
   @@map("tickets")
 }
 

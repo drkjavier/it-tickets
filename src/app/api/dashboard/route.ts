@@ -12,9 +12,10 @@ export async function GET() {
       return unauthorizedResponse();
     }
 
-    const userTickets = await prisma.ticket.findMany({
+    const userTicketsByStatus = await prisma.ticket.groupBy({
+      by: ["status"],
       where: { createdById: user.id },
-      select: { status: true },
+      _count: { _all: true },
     });
 
     const ticketsByStatus: Record<TicketStatus, number> = {
@@ -25,8 +26,10 @@ export async function GET() {
       TERMINATED: 0,
     };
 
-    userTickets.forEach((ticket) => {
-      ticketsByStatus[ticket.status]++;
+    let totalMyTickets = 0;
+    userTicketsByStatus.forEach((group) => {
+      ticketsByStatus[group.status as TicketStatus] = group._count._all;
+      totalMyTickets += group._count._all;
     });
 
     const baseStats: {
@@ -42,7 +45,7 @@ export async function GET() {
         totalRatings: number;
       };
     } = {
-      totalMyTickets: userTickets.length,
+      totalMyTickets,
       ticketsByStatus,
     };
 
