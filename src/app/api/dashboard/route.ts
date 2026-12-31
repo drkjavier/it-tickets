@@ -50,9 +50,10 @@ export async function GET() {
     };
 
     if (user.role === "ADMIN" || user.role === "IT") {
-      const assignedTickets = await prisma.ticket.findMany({
+      const assignedTicketsByStatus = await prisma.ticket.groupBy({
+        by: ["status"],
         where: { assignedToId: user.id },
-        select: { status: true },
+        _count: { _all: true },
       });
 
       const assignedByStatus: Record<TicketStatus, number> = {
@@ -63,12 +64,16 @@ export async function GET() {
         TERMINATED: 0,
       };
 
-      assignedTickets.forEach((ticket) => {
-        assignedByStatus[ticket.status]++;
+      let totalAssignedTickets = 0;
+      assignedTicketsByStatus.forEach((group) => {
+        if (group.status in assignedByStatus) {
+          assignedByStatus[group.status as TicketStatus] = group._count._all;
+        }
+        totalAssignedTickets += group._count._all;
       });
 
       baseStats.assignedTickets = {
-        total: assignedTickets.length,
+        total: totalAssignedTickets,
         byStatus: assignedByStatus,
       };
     }

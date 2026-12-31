@@ -614,7 +614,7 @@ export default function ProjectsPage() {
                 onClick={() => setShowSecrets((prev) => ({ ...prev, "edit-form": true }))}
               >
                 {formData.envVars ? maskEnvVars(formData.envVars) : (
-                  <span className="text-muted-foreground">Haz clic en "Mostrar" para editar las variables</span>
+                  <span className="text-muted-foreground">Haz clic en &quot;Mostrar&quot; para editar las variables</span>
                 )}
               </div>
             )}

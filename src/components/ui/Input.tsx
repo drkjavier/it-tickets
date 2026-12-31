@@ -66,7 +66,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
 
 Input.displayName = "Input";
 
-interface PasswordInputProps extends Omit<InputProps, "type"> {}
+type PasswordInputProps = Omit<InputProps, "type">;
 
 const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
   ({ label, error, hint, className = "", id, ...props }, ref) => {
