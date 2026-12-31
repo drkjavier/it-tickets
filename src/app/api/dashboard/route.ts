@@ -12,11 +12,75 @@ export async function GET() {
       return unauthorizedResponse();
     }
 
-    const userTicketsByStatus = await prisma.ticket.groupBy({
+    // Agregación acotada de la rama ADMIN: no se cargan filas de tickets.
+    async function loadAdminStats() {
+      // Sin filtro assignedToId: la ruta de estado no exige asignación para
+      // llegar a REJECTED, así que un rechazo sin asignado debe contar.
+      const rejectedGroups = await prisma.ticket.groupBy({
+        by: ["assignedToId"],
+        where: { status: "REJECTED" },
+        _count: { _all: true },
+      });
+
+      const assigneeIds = rejectedGroups
+        .map((group) => group.assignedToId)
+        .filter((id): id is string => id !== null);
+      const assignees =
+        assigneeIds.length > 0
+          ? await prisma.user.findMany({
+              where: { id: { in: assigneeIds } },
+              select: { id: true, name: true },
+            })
+          : [];
+      const namesById = new Map(assignees.map((assignee) => [assignee.id, assignee.name]));
+
+      const ratingStats = await prisma.ticket.aggregate({
+        where: { rating: { not: null } },
+        _avg: { rating: true },
+        _count: { _all: true },
+      });
+      const avgRating = ratingStats._avg.rating;
+
+      return {
+        rejectedByUser: rejectedGroups.map((group) => ({
+          // assignedToId null => "Sin asignar"; usuario no encontrado (borrado
+          // en cascada/dato huérfano) => "Desconocido" para no exponer el id.
+          name:
+            group.assignedToId === null
+              ? "Sin asignar"
+              : namesById.get(group.assignedToId) ?? "Desconocido",
+          count: group._count._all,
+        })),
+        avgRating: avgRating !== null ? Math.round(avgRating * 10) / 10 : 0,
+        totalRatings: ratingStats._count._all,
+      };
+    }
+
+    // Las tres ramas se lanzan a la vez: ninguna espera a la anterior.
+    const ownTicketsPromise = prisma.ticket.groupBy({
       by: ["status"],
       where: { createdById: user.id },
       _count: { _all: true },
     });
+    // Consumo temprano del rechazo: si una rama posterior lanza antes del
+    // await posterior, evita un unhandledRejection.
+    ownTicketsPromise.catch(() => {});
+    const assignedTicketsPromise =
+      user.role === "ADMIN" || user.role === "IT"
+        ? prisma.ticket.groupBy({
+            by: ["status"],
+            where: { assignedToId: user.id },
+            _count: { _all: true },
+          })
+        : null;
+    assignedTicketsPromise?.catch(() => {});
+    const adminStatsPromise =
+      user.role === "ADMIN" ? loadAdminStats() : null;
+    // Cualquier rechazo se consume aquí y se relanza en el await posterior,
+    // evitando unhandledRejection si el flujo falla antes de ese punto.
+    adminStatsPromise?.catch(() => {});
+
+    const userTicketsByStatus = await ownTicketsPromise;
 
     const ticketsByStatus: Record<TicketStatus, number> = {
       CREATED: 0,
@@ -49,12 +113,8 @@ export async function GET() {
       ticketsByStatus,
     };
 
-    if (user.role === "ADMIN" || user.role === "IT") {
-      const assignedTicketsByStatus = await prisma.ticket.groupBy({
-        by: ["status"],
-        where: { assignedToId: user.id },
-        _count: { _all: true },
-      });
+    if (assignedTicketsPromise) {
+      const assignedTicketsByStatus = await assignedTicketsPromise;
 
       const assignedByStatus: Record<TicketStatus, number> = {
         CREATED: 0,
@@ -78,43 +138,8 @@ export async function GET() {
       };
     }
 
-    if (user.role === "ADMIN") {
-      const allTickets = await prisma.ticket.findMany({
-        select: {
-          status: true,
-          assignedToId: true,
-          assignedTo: { select: { name: true } },
-          rating: true,
-        },
-      });
-
-      const rejectedByUser: Record<string, { name: string; count: number }> = {};
-      const ratings: number[] = [];
-
-      allTickets.forEach((ticket) => {
-        if (ticket.status === "REJECTED" && ticket.assignedTo) {
-          const name = ticket.assignedTo.name;
-          if (!rejectedByUser[name]) {
-            rejectedByUser[name] = { name, count: 0 };
-          }
-          rejectedByUser[name].count++;
-        }
-
-        if (ticket.rating) {
-          ratings.push(ticket.rating);
-        }
-      });
-
-      const avgRating =
-        ratings.length > 0
-          ? ratings.reduce((a, b) => a + b, 0) / ratings.length
-          : 0;
-
-      baseStats.adminStats = {
-        rejectedByUser: Object.values(rejectedByUser),
-        avgRating: Math.round(avgRating * 10) / 10,
-        totalRatings: ratings.length,
-      };
+    if (adminStatsPromise) {
+      baseStats.adminStats = await adminStatsPromise;
     }
 
     return NextResponse.json<ApiResponse>({
