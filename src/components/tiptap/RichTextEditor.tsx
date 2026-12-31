@@ -3,7 +3,6 @@
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
-import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import TextAlign from "@tiptap/extension-text-align";
 import { useCallback, useEffect } from "react";
@@ -27,16 +26,18 @@ export function RichTextEditor({
         heading: {
           levels: [1, 2, 3],
         },
+        // StarterKit ya registra Link (v3); se configura acá para evitar
+        // el warning "Duplicate extension names found: ['link']".
+        link: {
+          openOnClick: false,
+          HTMLAttributes: {
+            class: "text-blue-500 underline",
+          },
+        },
       }),
       Image.configure({
         HTMLAttributes: {
           class: "max-w-full h-auto",
-        },
-      }),
-      Link.configure({
-        openOnClick: false,
-        HTMLAttributes: {
-          class: "text-blue-500 underline",
         },
       }),
       TextAlign.configure({
