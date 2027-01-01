@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Badge, PageLoader } from "@/components/ui";
-import type { ApiResponse, TicketStatus, TicketWithRelations } from "@/types";
+import type { ApiResponse, Priority, TicketStatus } from "@/types";
 
 const STATUS_LABELS: Record<TicketStatus, string> = {
   CREATED: "Creado",
@@ -20,85 +20,107 @@ const STATUS_COLORS: Record<TicketStatus, string> = {
   TERMINATED: "bg-green-500/10 text-green-600 border-green-500/20",
 };
 
-interface ITUser {
+const ZERO_TOTALS = {
+  totalAssigned: 0,
+  inProgress: 0,
+  inReview: 0,
+  completed: 0,
+  active: 0,
+};
+
+interface Technician {
   id: string;
   name: string;
   email: string;
   role: string;
-  tickets: TicketWithRelations[];
+  byStatus: Record<TicketStatus, number>;
+}
+
+interface PreviewTicket {
+  id: string;
+  code: string;
+  title: string;
+  priority: Priority;
+}
+
+interface TechnicianPreview {
+  technicianId: string;
+  total: number;
+  tickets: PreviewTicket[];
+}
+
+interface ItStats {
+  technicians: Technician[];
+  totals: typeof ZERO_TOTALS;
+  previews?: TechnicianPreview[];
 }
 
 export default function AdminDashboardPage() {
-  const [itUsers, setItUsers] = useState<ITUser[]>([]);
+  const [stats, setStats] = useState<ItStats | null>(null);
+  const [previews, setPreviews] = useState<
+    Record<string, TechnicianPreview> | null
+  >(null);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | TicketStatus>("all");
 
   useEffect(() => {
-    fetch("/api/users")
+    fetch("/api/dashboard/it")
       .then((res) => res.json())
-      .then((data: ApiResponse<ITUser[]>) => {
+      .then((data: ApiResponse<ItStats>) => {
         if (data.success && data.data) {
-          const itUsersWithTickets = data.data
-            .filter((u) => u.role === "IT" || u.role === "ADMIN")
-            .map((u) => ({
-              ...u,
-              tickets: [] as TicketWithRelations[],
-            }));
-          setItUsers(itUsersWithTickets);
+          setStats(data.data);
         }
-      });
-
-    fetch("/api/tickets?filter=all")
-      .then((res) => res.json())
-      .then((data: ApiResponse<TicketWithRelations[]>) => {
-        if (data.success && data.data) {
-          setItUsers((prev) =>
-            prev.map((user) => ({
-              ...user,
-              tickets: data.data!.filter((t) => t.assignedToId === user.id),
-            }))
-          );
-        }
+      })
+      .catch(() => {
+        // Sin conexión la página muestra el vacío en vez de una promesa rechazada.
       })
       .finally(() => setIsLoading(false));
   }, []);
+
+  // Al elegir un estado, el servidor manda solo los 5 primeros tickets de
+  // cada técnico; el total de cada tarjeta sale de la agregación.
+  useEffect(() => {
+    if (filter === "all") {
+      setPreviews(null);
+      return;
+    }
+
+    let cancelled = false;
+    fetch(`/api/dashboard/it?status=${filter}`)
+      .then((res) => res.json())
+      .then((data: ApiResponse<ItStats>) => {
+        if (cancelled) return;
+        if (data.success && data.data?.previews) {
+          setPreviews(
+            Object.fromEntries(
+              data.data.previews.map((preview) => [
+                preview.technicianId,
+                preview,
+              ])
+            )
+          );
+        } else {
+          setPreviews(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPreviews(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [filter]);
 
   if (isLoading) {
     return <PageLoader />;
   }
 
-  const getTicketsByStatus = (tickets: TicketWithRelations[], status: TicketStatus) =>
-    tickets.filter((t) => t.status === status).length;
+  const technicians = stats?.technicians ?? [];
+  const totals = stats?.totals ?? ZERO_TOTALS;
 
-  const filteredUsers = itUsers.map((user) => ({
-    ...user,
-    tickets:
-      filter === "all"
-        ? user.tickets
-        : user.tickets.filter((t) => t.status === filter),
-  }));
-
-  const totalTickets = itUsers.reduce((sum, u) => sum + u.tickets.length, 0);
-  const totalActive = itUsers.reduce(
-    (sum, u) =>
-      sum +
-      u.tickets.filter(
-        (t) => t.status !== "TERMINATED" && t.status !== "REJECTED"
-      ).length,
-    0
-  );
-  const totalInProgress = itUsers.reduce(
-    (sum, u) => sum + getTicketsByStatus(u.tickets, "EN_COURSE"),
-    0
-  );
-  const totalInReview = itUsers.reduce(
-    (sum, u) => sum + getTicketsByStatus(u.tickets, "IN_REVIEW"),
-    0
-  );
-  const totalCompleted = itUsers.reduce(
-    (sum, u) => sum + getTicketsByStatus(u.tickets, "TERMINATED"),
-    0
-  );
+  const totalOf = (technician: Technician) =>
+    Object.values(technician.byStatus).reduce((sum, count) => sum + count, 0);
 
   return (
     <div className="space-y-6">
@@ -112,23 +134,23 @@ export default function AdminDashboardPage() {
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         <div className="bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl p-4 text-white shadow-lg">
           <p className="text-sm opacity-80">Total Asignados</p>
-          <p className="text-3xl font-bold mt-1">{totalTickets}</p>
+          <p className="text-3xl font-bold mt-1">{totals.totalAssigned}</p>
         </div>
         <div className="bg-gradient-to-br from-amber-500 to-orange-500 rounded-xl p-4 text-white shadow-lg">
           <p className="text-sm opacity-80">En Progreso</p>
-          <p className="text-3xl font-bold mt-1">{totalInProgress}</p>
+          <p className="text-3xl font-bold mt-1">{totals.inProgress}</p>
         </div>
         <div className="bg-gradient-to-br from-purple-500 to-purple-600 rounded-xl p-4 text-white shadow-lg">
           <p className="text-sm opacity-80">En Revisión</p>
-          <p className="text-3xl font-bold mt-1">{totalInReview}</p>
+          <p className="text-3xl font-bold mt-1">{totals.inReview}</p>
         </div>
         <div className="bg-gradient-to-br from-emerald-500 to-green-600 rounded-xl p-4 text-white shadow-lg">
           <p className="text-sm opacity-80">Completados</p>
-          <p className="text-3xl font-bold mt-1">{totalCompleted}</p>
+          <p className="text-3xl font-bold mt-1">{totals.completed}</p>
         </div>
         <div className="bg-gradient-to-br from-cyan-500 to-blue-600 rounded-xl p-4 text-white shadow-lg">
           <p className="text-sm opacity-80">Activos</p>
-          <p className="text-3xl font-bold mt-1">{totalActive}</p>
+          <p className="text-3xl font-bold mt-1">{totals.active}</p>
         </div>
       </div>
 
@@ -159,120 +181,128 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredUsers.map((user) => (
-          <div
-            key={user.id}
-            className="bg-card rounded-xl border border-border shadow-sm overflow-hidden"
-          >
-            <div className="p-4 border-b border-border">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-full bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center text-primary-foreground font-bold text-lg">
-                  {user.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-foreground truncate">
-                    {user.name}
-                  </p>
-                  <p className="text-sm text-muted-foreground truncate">
-                    {user.email}
-                  </p>
-                </div>
-                <Badge
-                  variant={
-                    user.role === "ADMIN" ? "info" : "default"
-                  }
-                >
-                  {user.role === "ADMIN" ? "Admin" : "IT"}
-                </Badge>
-              </div>
-            </div>
+        {technicians.map((user) => {
+          const total = totalOf(user);
+          const count =
+            filter === "all" ? total : (user.byStatus[filter] ?? 0);
+          const preview = previews?.[user.id];
 
-            <div className="p-4 space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-muted-foreground">
-                  Tickets {filter === "all" ? "totales" : filter.toLowerCase()}
-                </span>
-                <span className="text-2xl font-bold text-foreground">
-                  {user.tickets.length}
-                </span>
-              </div>
-
-              {filter === "all" && (
-                <div className="space-y-2">
-                  {Object.entries(STATUS_LABELS).map(([status, label]) => {
-                    const count = getTicketsByStatus(user.tickets, status as TicketStatus);
-                    if (count === 0) return null;
-                    return (
-                      <div key={status} className="flex items-center gap-2">
-                        <div className="flex-1 h-2 bg-secondary rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${STATUS_COLORS[status as TicketStatus].split(" ")[0].replace("bg-", "bg-").replace("/10", "")}`}
-                            style={{
-                              width: `${(count / Math.max(user.tickets.length, 1)) * 100}%`,
-                            }}
-                          />
-                        </div>
-                        <span className="text-xs font-medium text-muted-foreground w-6 text-right">
-                          {count}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {filter !== "all" && user.tickets.length > 0 && (
-                <div className="space-y-2">
-                  {user.tickets.slice(0, 5).map((ticket) => (
-                    <div
-                      key={ticket.id}
-                      className="flex items-center gap-2 p-2 bg-secondary/30 rounded-lg"
-                    >
-                      <span className="font-mono text-xs text-primary">
-                        {ticket.code}
-                      </span>
-                      <span className="flex-1 text-sm text-foreground truncate">
-                        {ticket.title}
-                      </span>
-                      <Badge
-                        variant={
-                          ticket.priority === "CRITICAL"
-                            ? "danger"
-                            : ticket.priority === "HIGH"
-                            ? "warning"
-                            : "default"
-                        }
-                        className="text-xs"
-                      >
-                        {ticket.priority === "CRITICAL"
-                          ? "🔴"
-                          : ticket.priority === "HIGH"
-                          ? "🟠"
-                          : "🟡"}
-                      </Badge>
-                    </div>
-                  ))}
-                  {user.tickets.length > 5 && (
-                    <p className="text-xs text-muted-foreground text-center">
-                      +{user.tickets.length - 5} más
+          return (
+            <div
+              key={user.id}
+              className="bg-card rounded-xl border border-border shadow-sm overflow-hidden"
+            >
+              <div className="p-4 border-b border-border">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-full bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center text-primary-foreground font-bold text-lg">
+                    {user.name.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-foreground truncate">
+                      {user.name}
                     </p>
-                  )}
+                    <p className="text-sm text-muted-foreground truncate">
+                      {user.email}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      user.role === "ADMIN" ? "info" : "default"
+                    }
+                  >
+                    {user.role === "ADMIN" ? "Admin" : "IT"}
+                  </Badge>
                 </div>
-              )}
+              </div>
 
-              {user.tickets.length === 0 && (
-                <div className="text-center py-4">
-                  <p className="text-sm text-muted-foreground">
-                    Sin tickets {filter !== "all" ? STATUS_LABELS[filter].toLowerCase() : ""}
-                  </p>
+              <div className="p-4 space-y-3">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">
+                    Tickets {filter === "all" ? "totales" : filter.toLowerCase()}
+                  </span>
+                  <span className="text-2xl font-bold text-foreground">
+                    {count}
+                  </span>
                 </div>
-              )}
+
+                {filter === "all" && (
+                  <div className="space-y-2">
+                    {Object.entries(STATUS_LABELS).map(([status, label]) => {
+                      const statusCount = user.byStatus[status as TicketStatus] ?? 0;
+                      if (statusCount === 0) return null;
+                      return (
+                        <div key={status} className="flex items-center gap-2">
+                          <div className="flex-1 h-2 bg-secondary rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${STATUS_COLORS[status as TicketStatus].split(" ")[0].replace("bg-", "bg-").replace("/10", "")}`}
+                              style={{
+                                width: `${(statusCount / Math.max(total, 1)) * 100}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="text-xs font-medium text-muted-foreground w-6 text-right">
+                            {statusCount}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filter !== "all" && count > 0 && preview && (
+                  <div className="space-y-2">
+                    {preview.tickets.map((ticket) => (
+                      <div
+                        key={ticket.id}
+                        className="flex items-center gap-2 p-2 bg-secondary/30 rounded-lg"
+                      >
+                        <span className="font-mono text-xs text-primary">
+                          {ticket.code}
+                        </span>
+                        <span className="flex-1 text-sm text-foreground truncate">
+                          {ticket.title}
+                        </span>
+                        <Badge
+                          variant={
+                            ticket.priority === "CRITICAL"
+                              ? "danger"
+                              : ticket.priority === "HIGH"
+                                ? "warning"
+                                : "default"
+                          }
+                          className="text-xs"
+                        >
+                          {ticket.priority === "CRITICAL"
+                            ? "🔴"
+                            : ticket.priority === "HIGH"
+                              ? "🟠"
+                              : "🟡"}
+                        </Badge>
+                      </div>
+                    ))}
+                    {preview.total > 5 && (
+                      <p className="text-xs text-muted-foreground text-center">
+                        +{preview.total - 5} más
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {count === 0 && (
+                  <div className="text-center py-4">
+                    <p className="text-sm text-muted-foreground">
+                      Sin tickets{" "}
+                      {filter !== "all" ? STATUS_LABELS[filter].toLowerCase() : ""}
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      {filteredUsers.length === 0 && (
+      {technicians.length === 0 && (
         <div className="bg-card rounded-xl border border-border p-8 text-center">
           <p className="text-muted-foreground">No hay usuarios IT registrados</p>
         </div>
