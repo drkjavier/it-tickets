@@ -81,6 +81,12 @@ export interface TicketSummary {
     name: string;
     email: string;
   } | null;
+  /** La cola sin asignar pinta al solicitante en cada tarjeta. */
+  createdBy?: {
+    id: string;
+    name: string;
+    email: string;
+  } | null;
   _count?: {
     comments: number;
   };

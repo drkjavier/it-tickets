@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Badge, Modal, PageLoader, Select } from "@/components/ui";
-import type { ApiResponse, TicketStatus, Priority, TicketWithRelations } from "@/types";
+import type {
+  ApiResponse,
+  TicketSummary,
+  TicketSummaryPage,
+  TicketWithRelations,
+} from "@/types";
 
-const STATUS_LABELS: Record<TicketStatus, string> = {
+const STATUS_LABELS: Record<TicketSummary["status"], string> = {
   CREATED: "Creado",
   EN_COURSE: "En curso",
   IN_REVIEW: "En revisión",
@@ -12,7 +17,7 @@ const STATUS_LABELS: Record<TicketStatus, string> = {
   TERMINATED: "Terminado",
 };
 
-const PRIORITY_LABELS: Record<Priority, string> = {
+const PRIORITY_LABELS: Record<TicketSummary["priority"], string> = {
   LOW: "Baja",
   MEDIUM: "Media",
   HIGH: "Alta",
@@ -26,30 +31,123 @@ interface User {
   role: string;
 }
 
+/** Descripción del ticket abierto: solo llega al abrir la tarjeta. */
+interface DetailState {
+  id: string;
+  status: "loading" | "ready" | "error";
+  description: string;
+}
+
 export default function AdminTicketsPage() {
-  const [tickets, setTickets] = useState<TicketWithRelations[]>([]);
+  const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [totalPages, setTotalPages] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
-  const [selectedTicket, setSelectedTicket] = useState<TicketWithRelations | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedTicket, setSelectedTicket] = useState<TicketSummary | null>(
+    null
+  );
+  const [detail, setDetail] = useState<DetailState | null>(null);
   const [assigneeId, setAssigneeId] = useState("");
   const [isAssigning, setIsAssigning] = useState(false);
 
+  const abortRef = useRef<AbortController | null>(null);
+  // Cada carga de página 1 incrementa la versión; las respuestas con versión
+  // anterior se descartan para evitar carreras.
+  const versionRef = useRef(0);
+
+  const load = useCallback(async (targetPage: number, append: boolean) => {
+    const params = new URLSearchParams({
+      unassigned: "true",
+      summary: "true",
+      page: String(targetPage),
+    });
+
+    const controller = new AbortController();
+    const version = append ? versionRef.current : ++versionRef.current;
+    if (!append) abortRef.current?.abort();
+    abortRef.current = controller;
+
+    if (append) setIsLoadingMore(true);
+    else setIsLoading(true);
+    setLoadError(null);
+
+    try {
+      const res = await fetch(`/api/tickets?${params}`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as TicketSummaryPage;
+      const nextTickets = data.data;
+      if (!data.success || !Array.isArray(nextTickets)) return;
+      if (version !== versionRef.current) return;
+      // "Cargar más" acumula; la primera carga reemplaza.
+      setTickets((prev) => (append ? [...prev, ...nextTickets] : nextTickets));
+      setTotal(data.total);
+      setPage(data.page);
+      setPageSize(data.pageSize);
+      setTotalPages(data.totalPages);
+    } catch {
+      if (!controller.signal.aborted)
+        setLoadError("No se pudieron cargar los tickets sin asignar.");
+    } finally {
+      if (version === versionRef.current) {
+        setIsLoading(false);
+        setIsLoadingMore(false);
+      }
+    }
+  }, []);
+
+  const loadUsers = useCallback(async () => {
+    try {
+      const res = await fetch("/api/users");
+      const data = (await res.json()) as ApiResponse<User[]>;
+      if (data.success && data.data) {
+        setUsers(data.data.filter((u) => u.role === "IT" || u.role === "ADMIN"));
+      }
+    } catch {
+      // Sin técnicos disponibles el selector queda vacío; la cola sigue sirviendo.
+    }
+  }, []);
+
   useEffect(() => {
-    Promise.all([
-      fetch("/api/tickets?unassigned=true").then((res) => res.json()),
-      fetch("/api/users").then((res) => res.json()),
-    ])
-      .then(([ticketsData, usersData]) => {
-        const ticketsResult = ticketsData as ApiResponse<TicketWithRelations[]>;
-        const usersResult = usersData as ApiResponse<User[]>;
-        if (ticketsResult.success && ticketsResult.data) {
-          setTickets(ticketsResult.data);
-        }
-        if (usersResult.success && usersResult.data) {
-          setUsers(usersResult.data.filter((u) => u.role === "IT" || u.role === "ADMIN"));
-        }
-      })
-      .finally(() => setIsLoading(false));
+    void load(1, false);
+    void loadUsers();
+  }, [load, loadUsers]);
+
+  const handleLoadMore = () => {
+    if (isLoadingMore) return;
+    void load(page + 1, true);
+  };
+
+  /** Abre el modal y trae la descripción completa en ese momento. */
+  const openTicket = useCallback((ticket: TicketSummary) => {
+    setSelectedTicket(ticket);
+    setAssigneeId("");
+    setDetail({ id: ticket.id, status: "loading", description: "" });
+
+    void (async () => {
+      try {
+        const res = await fetch(`/api/tickets/${ticket.id}`);
+        const data = (await res.json()) as ApiResponse<TicketWithRelations>;
+        if (!res.ok || !data.success || !data.data) throw new Error("detail");
+        const description = data.data.description;
+        // Solo pinta si sigue abierto el mismo ticket (no una respuesta vieja).
+        setDetail((prev) =>
+          prev?.id === ticket.id
+            ? { id: ticket.id, status: "ready", description }
+            : prev
+        );
+      } catch {
+        setDetail((prev) =>
+          prev?.id === ticket.id ? { ...prev, status: "error" } : prev
+        );
+      }
+    })();
   }, []);
 
   const handleAssign = async () => {
@@ -63,9 +161,13 @@ export default function AdminTicketsPage() {
         body: JSON.stringify({ assignedToId: assigneeId }),
       });
 
-      const data = await response.json();
+      const data = (await response.json()) as ApiResponse;
       if (data.success) {
+        // El ticket deja de estar pendiente: sale de la cola y baja el total.
+        const nextTotal = Math.max(total - 1, 0);
         setTickets((prev) => prev.filter((t) => t.id !== selectedTicket.id));
+        setTotal(nextTotal);
+        setTotalPages(Math.ceil(nextTotal / pageSize));
         setSelectedTicket(null);
         setAssigneeId("");
       }
@@ -85,11 +187,25 @@ export default function AdminTicketsPage() {
       <div>
         <h1 className="text-2xl font-bold text-foreground">Tickets Sin Asignar</h1>
         <p className="text-muted-foreground mt-1">
-          {tickets.length} ticket{tickets.length !== 1 ? "s" : ""} pendiente{tickets.length !== 1 ? "s" : ""} de asignar
+          {total} ticket{total !== 1 ? "s" : ""} pendiente
+          {total !== 1 ? "s" : ""} de asignar
         </p>
       </div>
 
-      {tickets.length === 0 ? (
+      {loadError && tickets.length === 0 ? (
+        <div className="bg-card rounded-xl border border-border p-8 text-center">
+          <p className="text-sm text-destructive" role="alert">
+            {loadError}
+          </p>
+          <Button
+            variant="outline"
+            className="mt-4"
+            onClick={() => void load(1, false)}
+          >
+            Reintentar
+          </Button>
+        </div>
+      ) : tickets.length === 0 ? (
         <div className="bg-card rounded-xl border border-border p-8 text-center">
           <div className="w-16 h-16 rounded-full bg-green-500/10 mx-auto mb-4 flex items-center justify-center">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-green-500">
@@ -102,6 +218,11 @@ export default function AdminTicketsPage() {
         </div>
       ) : (
         <div className="space-y-3">
+          {loadError && (
+            <p className="text-sm text-destructive" role="alert">
+              {loadError}
+            </p>
+          )}
           {tickets.map((ticket) => (
             <div
               key={ticket.id}
@@ -117,15 +238,15 @@ export default function AdminTicketsPage() {
                       ticket.priority === "CRITICAL"
                         ? "danger"
                         : ticket.priority === "HIGH"
-                        ? "warning"
-                        : "default"
+                          ? "warning"
+                          : "default"
                     }
                   >
                     {PRIORITY_LABELS[ticket.priority]}
                   </Badge>
                   <Badge variant="info">{STATUS_LABELS[ticket.status]}</Badge>
                 </div>
-                <Button size="sm" onClick={() => setSelectedTicket(ticket)}>
+                <Button size="sm" onClick={() => openTicket(ticket)}>
                   Asignar
                 </Button>
               </div>
@@ -142,7 +263,7 @@ export default function AdminTicketsPage() {
                     <circle cx="12" cy="8" r="5" />
                     <path d="M20 21a8 8 0 0 0-16 0" />
                   </svg>
-                  <span>{ticket.createdBy.name}</span>
+                  <span>{ticket.createdBy?.name ?? "—"}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -156,6 +277,18 @@ export default function AdminTicketsPage() {
               </div>
             </div>
           ))}
+
+          {page < totalPages && (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="outline"
+                onClick={handleLoadMore}
+                isLoading={isLoadingMore}
+              >
+                Cargar más
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -180,8 +313,8 @@ export default function AdminTicketsPage() {
                     selectedTicket.priority === "CRITICAL"
                       ? "danger"
                       : selectedTicket.priority === "HIGH"
-                      ? "warning"
-                      : "default"
+                        ? "warning"
+                        : "default"
                   }
                 >
                   {PRIORITY_LABELS[selectedTicket.priority]}
@@ -190,10 +323,31 @@ export default function AdminTicketsPage() {
               </div>
               <h3 className="font-semibold text-foreground text-lg mb-2">{selectedTicket.title}</h3>
               <p className="text-sm text-muted-foreground mb-3">{selectedTicket.project.name}</p>
-              <div
-                className="prose prose-sm max-w-none p-3 bg-card/50 rounded-lg text-sm"
-                dangerouslySetInnerHTML={{ __html: selectedTicket.description }}
-              />
+
+              {detail?.status === "loading" && (
+                <p className="text-sm text-muted-foreground">Cargando descripción…</p>
+              )}
+              {detail?.status === "error" && (
+                <div className="text-sm">
+                  <p className="text-destructive" role="alert">
+                    No se pudo cargar la descripción del ticket.
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    onClick={() => openTicket(selectedTicket)}
+                  >
+                    Reintentar
+                  </Button>
+                </div>
+              )}
+              {detail?.status === "ready" && (
+                <div
+                  className="prose prose-sm max-w-none p-3 bg-card/50 rounded-lg text-sm"
+                  dangerouslySetInnerHTML={{ __html: detail.description }}
+                />
+              )}
             </div>
 
             <Select

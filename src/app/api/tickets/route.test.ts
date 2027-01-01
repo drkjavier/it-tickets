@@ -361,11 +361,90 @@ describe("GET /api/tickets - Mis Tickets (resumen)", () => {
     expect(args?.select).toBeUndefined();
     // Sin paginación no se pide el total.
     expect(prisma.ticket.count).not.toHaveBeenCalled();
-    // Los consumidores actuales (admin, cola, asignaciones) siguen recibiendo
-    // la descripción completa.
+    // Los consumidores sin paginación siguen recibiendo la descripción
+    // completa; la cola ya no es uno de ellos.
     expect(body.data?.[0]).toHaveProperty(
       "description",
       FULL_TICKET.description
     );
+  });
+});
+
+describe("GET /api/tickets - Cola sin asignar (resumen)", () => {
+  const ADMIN = {
+    id: "admin-1",
+    email: "boss@example.com",
+    name: "Eva",
+    role: "ADMIN" as const,
+  };
+
+  it("la primera página trae como máximo 25 tickets sin asignar", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(ADMIN);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+
+    await jsonResponse(await GET(listRequest("?unassigned=true&summary=true")));
+
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { assignedToId: null }, take: 25 })
+    );
+    // El total pendiente se calcula sobre la misma cola, no sobre lo cargado.
+    expect(prisma.ticket.count).toHaveBeenCalledWith({
+      where: { assignedToId: null },
+    });
+  });
+
+  it("page=2 salta los 25 ya servidos", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(ADMIN);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.count).mockResolvedValue(60 as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?unassigned=true&summary=true&page=2"))
+    );
+
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 25, take: 25 })
+    );
+    expect({ page: body.page, totalPages: body.totalPages }).toEqual({
+      page: 2,
+      totalPages: 3,
+    });
+  });
+
+  it("la tarjeta trae el solicitante y nunca la descripción", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(ADMIN);
+    mockProjectedFindMany([FULL_TICKET]);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?unassigned=true&summary=true"))
+    );
+    const item = body.data?.[0] as Record<string, unknown>;
+
+    // El nombre del solicitante pinta en la tarjeta de la cola...
+    expect(item.createdBy).toEqual({
+      id: "user-1",
+      name: "Ana",
+      email: "ana@example.com",
+    });
+    // ...y la descripción no viaja: se trae al abrir el ticket.
+    expect(item).not.toHaveProperty("description");
+  });
+
+  it("el total pendiente y las páginas salen del servidor", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(ADMIN);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.count).mockResolvedValue(60 as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?unassigned=true&summary=true"))
+    );
+
+    expect({ ...body }).toMatchObject({
+      success: true,
+      total: 60,
+      page: 1,
+      pageSize: 25,
+      totalPages: 3,
+    });
   });
 });

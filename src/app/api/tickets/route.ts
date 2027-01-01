@@ -33,8 +33,17 @@ const ASSIGNMENT_SUMMARY_SELECT = {
   assignedTo: { select: { id: true, name: true, email: true } },
 } as const;
 
-/** Payload real que produce `SUMMARY_SELECT`; se compara con `TicketSummary`. */
-type SummaryTicket = Prisma.TicketGetPayload<{ select: typeof SUMMARY_SELECT }>;
+/** La cola "Tickets Sin Asignar" pinta además al solicitante en cada tarjeta. */
+const QUEUE_SUMMARY_SELECT = {
+  ...SUMMARY_SELECT,
+  createdBy: { select: { id: true, name: true, email: true } },
+} as const;
+
+/** Payload real de cada modo resumen; se compara con `TicketSummary`. */
+type SummaryTicket =
+  | Prisma.TicketGetPayload<{ select: typeof SUMMARY_SELECT }>
+  | Prisma.TicketGetPayload<{ select: typeof ASSIGNMENT_SUMMARY_SELECT }>
+  | Prisma.TicketGetPayload<{ select: typeof QUEUE_SUMMARY_SELECT }>;
 
 export async function GET(request: NextRequest) {
   try {
@@ -70,9 +79,9 @@ export async function GET(request: NextRequest) {
       whereClause.assignedToId = null;
     }
 
-    // Modo resumen paginado (25 por página): "Mis Tickets" usa la página 1
-    // por defecto; el resto de consumidores del listado conserva el
-    // comportamiento anterior (sin `summary`).
+    // Modo resumen paginado (25 por página) de "Mis Tickets", "Mis
+    // Asignaciones" y la cola sin asignar; el resto de consumidores del
+    // listado conserva el comportamiento anterior (sin `summary`).
     if (summary === "true") {
       const requestedPage = Number(searchParams.get("page") ?? "1");
       const page =
@@ -86,7 +95,11 @@ export async function GET(request: NextRequest) {
       delete countsWhere.status;
 
       const summarySelect =
-        filter === "my-assignments" ? ASSIGNMENT_SUMMARY_SELECT : SUMMARY_SELECT;
+        unassigned === "true"
+          ? QUEUE_SUMMARY_SELECT
+          : filter === "my-assignments"
+            ? ASSIGNMENT_SUMMARY_SELECT
+            : SUMMARY_SELECT;
 
       const [tickets, total, statusGroups] = await Promise.all([
         prisma.ticket.findMany({
