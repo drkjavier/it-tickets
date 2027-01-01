@@ -65,6 +65,10 @@ export async function GET(request: NextRequest) {
       whereClause.createdById = user.id;
     } else if (filter === "my-assignments") {
       whereClause.assignedToId = user.id;
+    } else if (filter === "tagged") {
+      // "Tickets Tagueados": tickets donde el usuario fue mencionado. Antes
+      // de la rama por rol para que un solicitante pida sus propias menciones.
+      whereClause.taggedUsers = { some: { userId: user.id } };
     } else if (user.role === "USER") {
       whereClause.createdById = user.id;
     } else if (filter === "all" && user.role === "ADMIN") {
@@ -80,8 +84,9 @@ export async function GET(request: NextRequest) {
     }
 
     // Modo resumen paginado (25 por página) de "Mis Tickets", "Mis
-    // Asignaciones" y la cola sin asignar; el resto de consumidores del
-    // listado conserva el comportamiento anterior (sin `summary`).
+    // Asignaciones", la cola sin asignar y "Tickets Tagueados"; el resto de
+    // consumidores del listado conserva el comportamiento anterior (sin
+    // `summary`).
     if (summary === "true") {
       const requestedPage = Number(searchParams.get("page") ?? "1");
       const page =

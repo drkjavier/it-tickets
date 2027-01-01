@@ -448,3 +448,78 @@ describe("GET /api/tickets - Cola sin asignar (resumen)", () => {
     });
   });
 });
+
+describe("GET /api/tickets - Tickets Tagueados (resumen)", () => {
+  it("la primera página trae como máximo 25 tickets donde el usuario fue mencionado", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+
+    await jsonResponse(await GET(listRequest("?filter=tagged&summary=true")));
+
+    const taggedWhere = {
+      taggedUsers: { some: { userId: "user-1" } },
+    };
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: taggedWhere, take: 25 })
+    );
+    // El total de páginas se calcula sobre todos los tickets tagueados.
+    expect(prisma.ticket.count).toHaveBeenCalledWith({ where: taggedWhere });
+  });
+
+  it("los tickets no incluyen la descripción", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    mockProjectedFindMany([FULL_TICKET]);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=tagged&summary=true"))
+    );
+    const item = body.data?.[0] as Record<string, unknown>;
+
+    expect(item).toBeDefined();
+    expect(item).not.toHaveProperty("description");
+    expect(item.code).toBe("WEB-1");
+  });
+
+  it("statusCounts cuenta todos los tickets tagueados e ignora la pestaña elegida", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.count).mockResolvedValue(2 as never);
+    vi.mocked(prisma.ticket.groupBy).mockResolvedValue([
+      { status: "CREATED", _count: { _all: 5 } },
+      { status: "IN_REVIEW", _count: { _all: 4 } },
+    ] as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=tagged&summary=true&status=IN_REVIEW"))
+    );
+
+    // La página se acota al estado elegido...
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          taggedUsers: { some: { userId: "user-1" } },
+          status: "IN_REVIEW",
+        },
+      })
+    );
+    // ...pero los contadores salen de una agregación sobre todos los
+    // tickets tagueados, sin el filtro de estado.
+    expect(prisma.ticket.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        by: ["status"],
+        where: { taggedUsers: { some: { userId: "user-1" } } },
+      })
+    );
+    expect(body.statusCounts).toEqual({
+      CREATED: 5,
+      EN_COURSE: 0,
+      IN_REVIEW: 4,
+      REJECTED: 0,
+      TERMINATED: 0,
+    });
+    expect({ total: body.total, totalPages: body.totalPages }).toEqual({
+      total: 2,
+      totalPages: 1,
+    });
+  });
+});
