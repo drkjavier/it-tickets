@@ -57,6 +57,12 @@ export interface TicketWithRelations {
   };
 }
 
+/** Página de resúmenes con los contadores reales por estado del usuario. */
+export interface TicketSummaryPage extends PaginatedResponse<TicketSummary> {
+  /** Total de tickets del usuario en cada estado (ignora el filtro y la página). */
+  statusCounts: Record<TicketStatus, number>;
+}
+
 /** Resumen de ticket que alimenta las tarjetas de listado. */
 export interface TicketSummary {
   id: string;

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import type { TicketSummary, TicketStatus, Priority } from "@/types";
 
 const STATUS_VARIANTS: Record<TicketStatus, "default" | "success" | "warning" | "danger" | "info"> = {
@@ -38,13 +39,40 @@ const PRIORITY_VARIANTS: Record<Priority, "default" | "success" | "warning" | "d
 interface TicketListProps {
   tickets: TicketSummary[];
   showAssignment?: boolean;
+  /** Estado controlado: si se pasa, el filtro viaja al servidor. */
+  status?: TicketStatus | "ALL";
+  onStatusChange?: (status: TicketStatus | "ALL") => void;
+  /** Contadores reales por estado de todos los tickets del usuario. */
+  statusCounts?: Record<TicketStatus, number>;
+  /** Hay páginas siguientes y quién las carga. */
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function TicketList({
   tickets,
   showAssignment = false,
+  status,
+  onStatusChange,
+  statusCounts,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
 }: TicketListProps) {
-  const [filter, setFilter] = useState<TicketStatus | "ALL">("ALL");
+  // Sin `status` la lista se filtra en el navegador (consumidores sin
+  // paginación); con él, el estado viaja en la petición.
+  const [internalFilter, setInternalFilter] = useState<TicketStatus | "ALL">("ALL");
+  // Modo controlado: mantener internalFilter al día con el prop. Si `status`
+  // desaparece transitoriamente en un re-render, el filtro no salta a "ALL".
+  useEffect(() => {
+    if (status !== undefined) setInternalFilter(status);
+  }, [status]);
+  const filter = status ?? internalFilter;
+  const handleStatusChange = (next: TicketStatus | "ALL") => {
+    if (onStatusChange) onStatusChange(next);
+    else setInternalFilter(next);
+  };
 
   const filteredTickets =
     filter === "ALL"
@@ -52,7 +80,12 @@ export function TicketList({
       : tickets.filter((t) => t.status === filter);
 
   const getBadgeCount = (status: TicketStatus) =>
-    tickets.filter((t) => t.status === status).length;
+    statusCounts ? statusCounts[status] : tickets.filter((t) => t.status === status).length;
+
+  // Sin contadores del servidor, "Todos" es lo que hay cargado.
+  const allCount = statusCounts
+    ? Object.values(statusCounts).reduce((sum, count) => sum + count, 0)
+    : tickets.length;
 
   const statusFilters: (TicketStatus | "ALL")[] = [
     "ALL",
@@ -67,12 +100,12 @@ export function TicketList({
     <div className="space-y-6">
       <div className="flex gap-2 flex-wrap">
         {statusFilters.map((status) => {
-          const count = status === "ALL" ? tickets.length : getBadgeCount(status as TicketStatus);
+          const count = status === "ALL" ? allCount : getBadgeCount(status as TicketStatus);
           const isActive = filter === status;
           return (
             <button
               key={status}
-              onClick={() => setFilter(status)}
+              onClick={() => handleStatusChange(status)}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
                 isActive
                   ? "bg-primary text-primary-foreground shadow-lg shadow-primary/25"
@@ -160,6 +193,18 @@ export function TicketList({
           </div>
         )}
       </div>
+
+      {onLoadMore && hasMore && (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            onClick={onLoadMore}
+            isLoading={isLoadingMore}
+          >
+            Cargar más
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

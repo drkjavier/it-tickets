@@ -8,6 +8,7 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       count: vi.fn(),
+      groupBy: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
     },
@@ -62,6 +63,7 @@ interface ListBody {
   page?: number;
   pageSize?: number;
   totalPages?: number;
+  statusCounts?: Record<string, number>;
 }
 
 function listRequest(query: string) {
@@ -112,6 +114,7 @@ function projectRow(
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(prisma.ticket.count).mockResolvedValue(0 as never);
+  vi.mocked(prisma.ticket.groupBy).mockResolvedValue([] as never);
 });
 
 describe("GET /api/tickets - Mis Tickets (resumen)", () => {
@@ -138,9 +141,29 @@ describe("GET /api/tickets - Mis Tickets (resumen)", () => {
 
     await jsonResponse(await GET(listRequest("?filter=my-tickets&summary=true")));
 
-    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ orderBy: { createdAt: "desc" } })
-    );
+    const orderBy = (
+      vi.mocked(prisma.ticket.findMany).mock.calls[0]?.[0] as {
+        orderBy?: { createdAt?: string }[];
+      }
+    ).orderBy;
+    // El primer criterio sigue siendo la fecha de creación descendente.
+    expect(orderBy?.[0]).toEqual({ createdAt: "desc" });
+  });
+
+  it("resumen: desempata por id para no duplicar ni perder tickets entre páginas", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+
+    await jsonResponse(await GET(listRequest("?filter=my-tickets&summary=true&page=2")));
+
+    // Dos tickets con la misma fecha no se repiten ni se pierden: el id rompe
+    // el empate para que la frontera entre páginas sea estable.
+    const orderBy = (
+      vi.mocked(prisma.ticket.findMany).mock.calls[0]?.[0] as {
+        orderBy?: unknown;
+      }
+    ).orderBy;
+    expect(orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
   });
 
   it("resumen: la respuesta incluye total, page, pageSize y totalPages", async () => {
@@ -214,6 +237,114 @@ describe("GET /api/tickets - Mis Tickets (resumen)", () => {
     // El total también se calcula sobre los mismos tickets del solicitante.
     expect(prisma.ticket.count).toHaveBeenCalledWith({
       where: { createdById: "user-1" },
+    });
+  });
+
+  it("resumen: page=2 salta 25 y devuelve la segunda tanda", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.count).mockResolvedValue(60 as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=my-tickets&summary=true&page=2"))
+    );
+
+    // La página 2 empieza donde terminó la 1: 25 tickets ya servidos.
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 25, take: 25 })
+    );
+    expect({ page: body.page, totalPages: body.totalPages }).toEqual({
+      page: 2,
+      totalPages: 3,
+    });
+  });
+
+  it("resumen: el filtro de estado acota la consulta a ese estado", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=my-tickets&summary=true&status=EN_COURSE"))
+    );
+
+    expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { createdById: "user-1", status: "EN_COURSE" },
+      })
+    );
+    // Cambiar de pestaña vuelve a empezar por la página 1 de ese estado.
+    expect(body.page).toBe(1);
+  });
+
+  it("resumen: total y totalPages respetan el estado, statusCounts lo ignora", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.count).mockResolvedValue(3 as never);
+    vi.mocked(prisma.ticket.groupBy).mockResolvedValue([
+      { status: "CREATED", _count: { _all: 7 } },
+      { status: "EN_COURSE", _count: { _all: 3 } },
+    ] as never);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=my-tickets&summary=true&status=EN_COURSE"))
+    );
+
+    // El total de la página es el de los tickets de ese estado: 3 sobre 25 => 1 página.
+    expect(prisma.ticket.count).toHaveBeenCalledWith({
+      where: { createdById: "user-1", status: "EN_COURSE" },
+    });
+    expect({ total: body.total, totalPages: body.totalPages }).toEqual({
+      total: 3,
+      totalPages: 1,
+    });
+
+    // Los contadores de las pestañas salen de una sola agregación sobre todos
+    // los tickets del usuario, sin el filtro de estado.
+    expect(prisma.ticket.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ by: ["status"], where: { createdById: "user-1" } })
+    );
+    expect(body.statusCounts).toEqual({
+      CREATED: 7,
+      EN_COURSE: 3,
+      IN_REVIEW: 0,
+      REJECTED: 0,
+      TERMINATED: 0,
+    });
+  });
+
+  it("resumen: statusCounts cuenta todos los estados respetando creados/asignados", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.ticket.groupBy).mockResolvedValue([
+      { status: "REJECTED", _count: { _all: 2 } },
+    ] as never);
+
+    await jsonResponse(
+      await GET(listRequest("?filter=my-assignments&summary=true&status=REJECTED"))
+    );
+
+    // La agregación respeta el filtro del listado... pero no el de estado.
+    const groupByArgs = vi.mocked(prisma.ticket.groupBy).mock.calls[0]?.[0] as {
+      where?: Record<string, unknown>;
+    };
+    expect(groupByArgs.where).toEqual({ assignedToId: "user-1" });
+    expect(groupByArgs.where).not.toHaveProperty("status");
+  });
+
+  it("resumen con filter=my-assignments: cada tarjeta incluye el técnico asignado", async () => {
+    vi.mocked(getAuthUser).mockResolvedValue(SOLICITANTE);
+    mockProjectedFindMany([
+      { ...FULL_TICKET, assignedTo: { id: "user-9", name: "Luis", email: "luis@example.com" } },
+    ]);
+
+    const body = await jsonResponse(
+      await GET(listRequest("?filter=my-assignments&summary=true"))
+    );
+
+    expect(body.data?.[0]?.assignedTo).toEqual({
+      id: "user-9",
+      name: "Luis",
+      email: "luis@example.com",
     });
   });
 

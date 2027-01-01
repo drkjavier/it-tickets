@@ -5,8 +5,9 @@ import { unauthorizedResponse } from "@/lib/auth/middleware";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { sendTicketCreatedEmail } from "@/lib/email";
 import { scheduleStatusChangeNotification } from "@/lib/inngest/scheduler";
+import { TicketStatus } from "@/generated/prisma/client";
 import type { Prisma } from "@/generated/prisma/client";
-import type { ApiResponse, PaginatedResponse, TicketSummary } from "@/types";
+import type { ApiResponse, TicketSummaryPage } from "@/types";
 
 const SUMMARY_PAGE_SIZE = 25;
 
@@ -24,6 +25,12 @@ const SUMMARY_SELECT = {
   _count: {
     select: { comments: true },
   },
+} as const;
+
+/** "Mis Asignaciones" pinta además al técnico asignado en cada tarjeta. */
+const ASSIGNMENT_SUMMARY_SELECT = {
+  ...SUMMARY_SELECT,
+  assignedTo: { select: { id: true, name: true, email: true } },
 } as const;
 
 /** Payload real que produce `SUMMARY_SELECT`; se compara con `TicketSummary`. */
@@ -73,28 +80,49 @@ export async function GET(request: NextRequest) {
           ? Math.floor(requestedPage)
           : 1;
 
-      const [tickets, total] = await Promise.all([
+      // Los contadores de las pestañas se calculan sobre todos los tickets del
+      // usuario: respetan creados/asignados, pero ignoran el filtro de estado.
+      const countsWhere: Record<string, unknown> = { ...whereClause };
+      delete countsWhere.status;
+
+      const summarySelect =
+        filter === "my-assignments" ? ASSIGNMENT_SUMMARY_SELECT : SUMMARY_SELECT;
+
+      const [tickets, total, statusGroups] = await Promise.all([
         prisma.ticket.findMany({
           where: whereClause,
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           skip: (page - 1) * SUMMARY_PAGE_SIZE,
           take: SUMMARY_PAGE_SIZE,
-          select: SUMMARY_SELECT,
+          select: summarySelect,
         }),
         prisma.ticket.count({ where: whereClause }),
+        prisma.ticket.groupBy({
+          by: ["status"],
+          where: countsWhere,
+          _count: { _all: true },
+        }),
       ]);
+
+      const statusCounts = Object.fromEntries(
+        Object.values(TicketStatus).map((status) => [status, 0])
+      ) as Record<TicketStatus, number>;
+      for (const group of statusGroups) {
+        statusCounts[group.status] = group._count._all;
+      }
 
       // Sin casts: si `SUMMARY_SELECT` deja de cubrir `TicketSummary`, el
       // asignamiento `SummaryTicket[] -> TicketSummary[]` falla en `tsc`.
       const data: SummaryTicket[] = tickets;
 
-      return NextResponse.json<PaginatedResponse<TicketSummary>>({
+      return NextResponse.json<TicketSummaryPage>({
         success: true,
         data,
         total,
         page,
         pageSize: SUMMARY_PAGE_SIZE,
         totalPages: Math.ceil(total / SUMMARY_PAGE_SIZE),
+        statusCounts,
       });
     }
 
