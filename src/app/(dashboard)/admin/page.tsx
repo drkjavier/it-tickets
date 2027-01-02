@@ -12,12 +12,13 @@ const STATUS_LABELS: Record<TicketStatus, string> = {
   TERMINATED: "Terminado",
 };
 
-const STATUS_COLORS: Record<TicketStatus, string> = {
-  CREATED: "bg-blue-500/10 text-blue-600 border-blue-500/20",
-  EN_COURSE: "bg-amber-500/10 text-amber-600 border-amber-500/20",
-  IN_REVIEW: "bg-purple-500/10 text-purple-600 border-purple-500/20",
-  REJECTED: "bg-red-500/10 text-red-600 border-red-500/20",
-  TERMINATED: "bg-green-500/10 text-green-600 border-green-500/20",
+/** Color sólido de la barra de cada estado. */
+const STATUS_BAR_COLORS: Record<TicketStatus, string> = {
+  CREATED: "bg-blue-500",
+  EN_COURSE: "bg-amber-500",
+  IN_REVIEW: "bg-purple-500",
+  REJECTED: "bg-red-500",
+  TERMINATED: "bg-green-500",
 };
 
 const ZERO_TOTALS = {
@@ -164,6 +165,17 @@ export default function AdminDashboardPage() {
   const totalOf = (technician: Technician) =>
     Object.values(technician.byStatus).reduce((sum, count) => sum + count, 0);
 
+  // Lo que cada tarjeta muestra: su total, o el conteo del filtro activo.
+  const countOf = (technician: Technician) =>
+    filter === "all"
+      ? totalOf(technician)
+      : (technician.byStatus[filter] ?? 0);
+
+  // Tarjetas de mayor a menor carga según el número visible en cada una.
+  const orderedTechnicians = [...technicians].sort(
+    (a, b) => countOf(b) - countOf(a)
+  );
+
   return (
     <div className="space-y-6">
       <div>
@@ -223,15 +235,15 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {technicians.map((user) => {
+        {orderedTechnicians.map((user) => {
           const total = totalOf(user);
-          const count =
-            filter === "all" ? total : (user.byStatus[filter] ?? 0);
+          const count = countOf(user);
           const preview = previews?.[user.id];
 
           return (
             <div
               key={user.id}
+              data-testid="technician-card"
               className="bg-card rounded-xl border border-border shadow-sm overflow-hidden"
             >
               <div className="p-4 border-b border-border">
@@ -268,15 +280,17 @@ export default function AdminDashboardPage() {
                 </div>
 
                 {filter === "all" && (
-                  <div className="space-y-2">
+                  <ul className="space-y-2">
                     {Object.entries(STATUS_LABELS).map(([status, label]) => {
                       const statusCount = user.byStatus[status as TicketStatus] ?? 0;
-                      if (statusCount === 0) return null;
                       return (
-                        <div key={status} className="flex items-center gap-2">
+                        <li key={status} className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            {label}
+                          </span>
                           <div className="flex-1 h-2 bg-secondary rounded-full overflow-hidden">
                             <div
-                              className={`h-full rounded-full ${STATUS_COLORS[status as TicketStatus].split(" ")[0].replace("bg-", "bg-").replace("/10", "")}`}
+                              className={`h-full rounded-full ${STATUS_BAR_COLORS[status as TicketStatus]}`}
                               style={{
                                 width: `${(statusCount / Math.max(total, 1)) * 100}%`,
                               }}
@@ -285,10 +299,10 @@ export default function AdminDashboardPage() {
                           <span className="text-xs font-medium text-muted-foreground w-6 text-right">
                             {statusCount}
                           </span>
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                 )}
 
                 {filter !== "all" && count > 0 && preview && (
