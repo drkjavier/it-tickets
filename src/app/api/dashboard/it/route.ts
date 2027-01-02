@@ -42,6 +42,10 @@ export async function GET(request: NextRequest) {
     });
 
     // Agregación única: tickets por técnico y por estado, sin filas de tickets.
+    // El `where` acota a técnicos existentes: los tickets sin asignar nunca
+    // aparecen aquí. `totals.active` suma solo lo de estos grupos y, más abajo,
+    // solo los sin asignar; cada ticket cuenta una sola vez. Si cambia este
+    // filtro, revisa también el `count` de "Sin asignar" para no duplicar.
     const groups = await prisma.ticket.groupBy({
       by: ["assignedToId", "status"],
       where: { assignedToId: { in: technicians.map((t) => t.id) } },
@@ -74,11 +78,15 @@ export async function GET(request: NextRequest) {
         if (ticketStatus === "EN_COURSE") totals.inProgress += count;
         if (ticketStatus === "IN_REVIEW") totals.inReview += count;
         if (ticketStatus === "TERMINATED") totals.completed += count;
-        if (ticketStatus !== "TERMINATED" && ticketStatus !== "REJECTED") {
-          totals.active += count;
-        }
+        if (ticketStatus !== "TERMINATED") totals.active += count;
       }
     }
+
+    // Sin asignar: complemento de los grupos de arriba (que excluyen los sin
+    // asignar) para que Activos incluya también lo que no tiene técnico.
+    totals.active += await prisma.ticket.count({
+      where: { assignedToId: null, status: { not: "TERMINATED" } },
+    });
 
     // Vista previa al elegir estado: solo los 5 primeros tickets de cada
     // técnico; el total sale de la agregación, no de estas filas.

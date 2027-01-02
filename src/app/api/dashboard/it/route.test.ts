@@ -6,6 +6,7 @@ vi.mock("@/lib/prisma", () => ({
     ticket: {
       groupBy: vi.fn(),
       findMany: vi.fn(),
+      count: vi.fn(),
     },
     user: {
       findMany: vi.fn(),
@@ -88,6 +89,7 @@ beforeEach(() => {
   vi.mocked(prisma.user.findMany).mockResolvedValue(TECHNICIANS as never);
   vi.mocked(prisma.ticket.groupBy).mockResolvedValue([] as never);
   vi.mocked(prisma.ticket.findMany).mockResolvedValue([] as never);
+  vi.mocked(prisma.ticket.count).mockResolvedValue(0 as never);
 });
 
 /**
@@ -129,7 +131,7 @@ describe("GET /api/dashboard/it", () => {
     );
   });
 
-  it("los 5 totales del dashboard cuadran con los conteos por estado (Activos excluye terminados y rechazados)", async () => {
+  it("los 5 totales del dashboard cuadran con los conteos por estado (Activos incluye rechazados)", async () => {
     vi.mocked(prisma.ticket.groupBy).mockResolvedValue(
       [
         group("it-1", "CREATED", 2),
@@ -146,13 +148,33 @@ describe("GET /api/dashboard/it", () => {
 
     // Cifras esperadas calculadas a mano sobre los grupos anteriores:
     // 18 asignados, 4 en curso, 1 en revisión, 4 terminados,
-    // activos = 18 - 4 terminados - 7 rechazados = 7.
+    // activos = 18 - 4 terminados = 14 (los rechazados cuentan).
     expect(body.data?.totals).toEqual({
       totalAssigned: 18,
       inProgress: 4,
       inReview: 1,
       completed: 4,
-      active: 7,
+      active: 14,
+    });
+  });
+
+  it("Activos cuenta todo lo que no es Terminado: rechazados y tickets sin asignar", async () => {
+    vi.mocked(prisma.ticket.groupBy).mockResolvedValue(
+      [
+        group("it-1", "EN_COURSE", 3),
+        group("it-1", "REJECTED", 2),
+        group("it-1", "TERMINATED", 4),
+      ] as never
+    );
+    // Tickets sin técnico que todavía no están Terminado.
+    vi.mocked(prisma.ticket.count).mockResolvedValue(5 as never);
+
+    const body = await jsonResponse(await GET(statsRequest()));
+
+    // Cifra esperada a mano: 3 en curso + 2 rechazados + 5 sin asignar = 10.
+    expect(body.data?.totals?.active).toBe(10);
+    expect(prisma.ticket.count).toHaveBeenCalledWith({
+      where: { assignedToId: null, status: { not: "TERMINATED" } },
     });
   });
 

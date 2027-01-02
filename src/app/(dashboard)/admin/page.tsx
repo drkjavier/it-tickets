@@ -61,18 +61,37 @@ export default function AdminDashboardPage() {
     Record<string, TechnicianPreview> | null
   >(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isForbidden, setIsForbidden] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [filter, setFilter] = useState<"all" | TicketStatus>("all");
 
   useEffect(() => {
     fetch("/api/dashboard/it")
-      .then((res) => res.json())
-      .then((data: ApiResponse<ItStats>) => {
-        if (data.success && data.data) {
+      .then((res) => {
+        // 403: la API ya rechazó a quien no es administrador; no hay cifras.
+        if (res.status === 403) {
+          setIsForbidden(true);
+          return null;
+        }
+        // Cualquier otro status no-2xx (401 de sesión caducada, 500…):
+        // decirlo, no intentar leer un cuerpo que puede no existir.
+        if (!res.ok) {
+          setLoadError(true);
+          return null;
+        }
+        return res.json() as Promise<ApiResponse<ItStats>>;
+      })
+      .then((data) => {
+        if (data?.success && data.data) {
           setStats(data.data);
+        } else if (data) {
+          // Respuesta sin cifras (500 u otra): decirlo, no pintar ceros.
+          setLoadError(true);
         }
       })
       .catch(() => {
-        // Sin conexión la página muestra el vacío en vez de una promesa rechazada.
+        // Sin conexión la página no puede prometer ceros.
+        setLoadError(true);
       })
       .finally(() => setIsLoading(false));
   }, []);
@@ -114,6 +133,29 @@ export default function AdminDashboardPage() {
 
   if (isLoading) {
     return <PageLoader />;
+  }
+
+  // Un fallo de carga no puede prometer cifras: ni ceros ni vacío.
+  const failure = isForbidden
+    ? "No tienes permisos para ver este panel"
+    : loadError
+      ? "No se pudieron cargar las estadísticas del equipo IT."
+      : null;
+
+  if (failure) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground">Dashboard IT</h1>
+          <p className="text-muted-foreground mt-1">
+            Estadísticas y rendimiento del equipo IT
+          </p>
+        </div>
+        <p role="alert" className="text-sm text-destructive">
+          {failure}
+        </p>
+      </div>
+    );
   }
 
   const technicians = stats?.technicians ?? [];
